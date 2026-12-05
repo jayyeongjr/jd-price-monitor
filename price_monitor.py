@@ -1,16 +1,17 @@
 import requests
 import os
 import logging
-import re
-from bs4 import BeautifulSoup
+import json
 
 # ================= CONFIGURATION =================
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY") # Added new secret
+SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY")
 
 PRODUCT_NAME = "Puma Speedcat Ballet Lace Tiramisu Pack Women's"
-PRODUCT_PAGE_URL = "https://www.jdsports.com.sg/products/speedcat-ballet-womens-122249790"
+# ✅ THE MAGIC JSON ENDPOINT
+PRODUCT_JSON_URL = "https://www.jdsports.com.sg/products/speedcat-ballet-womens-122249790.json"
+TARGET_VARIANT_ID = 53638390546743 # From your original URL
 TARGET_PRICE = 130.00  
 # =================================================
 
@@ -18,7 +19,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 
 def send_telegram_message(message: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {"chat_id": TELELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}
+    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}
     try:
         response = requests.post(url, json=payload, timeout=10)
         response.raise_for_status()
@@ -28,74 +29,53 @@ def send_telegram_message(message: str):
 
 def get_price_via_scraper_api():
     try:
-        # Construct the ScraperAPI URL
-        # render=true is CRITICAL: It tells their servers to run a headless browser to bypass Cloudflare JS challenges
+        # ✅ NO 'render=true' needed for JSON! This fixes the 404 error.
         payload = {
             'api_key': SCRAPER_API_KEY,
-            'url': PRODUCT_PAGE_URL,
-            'render': 'true' 
+            'url': PRODUCT_JSON_URL
         }
         
-        logging.info("🌐 Fetching via ScraperAPI (Residential IP + JS Rendering)...")
-        response = requests.get('http://api.scraperapi.com', params=payload, timeout=60)
+        logging.info("🌐 Fetching Shopify JSON structure via ScraperAPI...")
+        response = requests.get('http://api.scraperapi.com', params=payload, timeout=30)
         
         if response.status_code == 200:
-            html_content = response.text
+            # Parse the pure JSON data structure
+            data = response.json()
             
-            # Check if we actually got the product page or a block page
-            if "challenge-platform" in html_content or "captcha" in html_content.lower():
-                logging.error("❌ ScraperAPI returned a CAPTCHA page. Try increasing render timeout.")
+            # Navigate Shopify's guaranteed JSON structure
+            product_data = data.get('product', {})
+            variants = product_data.get('variants', [])
+            
+            if not variants:
+                logging.error("❌ No variants found in JSON structure.")
                 return None
                 
-            # --- MULTI-LAYER EXTRACTION ---
-            soup = BeautifulSoup(html_content, 'html.parser')
+            # Find the exact price for your specific size/variant
+            target_variant = next((v for v in variants if v.get('id') == TARGET_VARIANT_ID), None)
             
-            # Method 1: Meta Tag (Shopify Standard)
-            meta_tag = soup.find('meta', property='product:price:amount')
-            if meta_tag and meta_tag.get('content'):
-                price = float(meta_tag['content'])
-                logging.info(f"✅ Found price via Meta Tag: ${price}")
+            if target_variant:
+                price = float(target_variant.get('price', 0))
+                logging.info(f"✅ Successfully extracted price from JSON for Variant ID {TARGET_VARIANT_ID}: ${price}")
                 return price
-                
-            # Method 2: JSON-LD (SEO Standard)
-            script_tag = soup.find('script', type='application/ld+json')
-            if script_tag:
-                import json
-                try:
-                    data = json.loads(script_tag.string)
-                    offers = data.get('offers', {})
-                    if isinstance(offers, list):
-                        price = float(offers[0].get('price', 0))
-                    else:
-                        price = float(offers.get('price', 0))
-                    if price > 0:
-                        logging.info(f"✅ Found price via JSON-LD: ${price}")
-                        return price
-                except Exception:
-                    pass
-                    
-            # Method 3: Regex Fallback
-            match = re.search(r'"price"\s*:\s*"?([\d.]+)"?', html_content)
-            if match:
-                price = float(match.group(1))
-                if price > 10: # Filter out shipping costs
-                    logging.info(f"✅ Found price via Regex: ${price}")
-                    return price
-                    
-            logging.error("❌ Could not extract price from HTML. Site structure may have changed.")
-            return None
+            else:
+                # Fallback to first variant if ID doesn't match
+                price = float(variants[0].get('price', 0))
+                logging.warning(f"⚠️ Target variant not found. Using first variant price: ${price}")
+                return price
         else:
             logging.error(f"❌ ScraperAPI returned status code: {response.status_code}")
             return None
             
+    except json.JSONDecodeError:
+        logging.error("❌ Failed to parse JSON. ScraperAPI might have returned an HTML error page.")
+        return None
     except Exception as e:
-        logging.error(f"❌ ScraperAPI network error: {e}")
+        logging.error(f"❌ Network error: {e}")
         return None
 
 def main():
     try:
         logging.info(f"🔍 Checking price for: {PRODUCT_NAME}")
-        
         current_price = get_price_via_scraper_api()
         
         if current_price is not None:
@@ -108,7 +88,7 @@ def main():
                     f"<b>Product:</b> {PRODUCT_NAME}\n"
                     f"<b>Current Price:</b> ${current_price:.2f} SGD\n"
                     f"<b>Target Price:</b> ${TARGET_PRICE:.2f} SGD\n"
-                    f"<b>Link:</b> <a href='{PRODUCT_PAGE_URL}'>View on JD Sports</a>"
+                    f"<b>Link:</b> <a href='https://www.jdsports.com.sg/products/speedcat-ballet-womens-122249790?variant={TARGET_VARIANT_ID}'>View on JD Sports</a>"
                 )
                 send_telegram_message(message)
             else:
