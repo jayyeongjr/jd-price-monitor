@@ -1,6 +1,7 @@
 import requests
 import os
 import logging
+import re
 
 # ================= CONFIGURATION =================
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -11,7 +12,6 @@ PRODUCT_NAME = "Puma Speedcat Ballet Lace Tiramisu Pack Women's"
 PRODUCT_PAGE_URL = "https://www.jdsports.com.sg/products/speedcat-ballet-womens-122249790?variant=53638390546743"
 TARGET_VARIANT_ID = 53638390546743 
 
-# ⚠️ MAKE SURE THIS IS A FLOAT, NOT A STRING
 TARGET_PRICE = 130.00  
 # =================================================
 
@@ -28,9 +28,40 @@ def send_telegram_message(message: str):
         logging.error(f"❌ Failed to send Telegram message: {e}")
 
 def get_jd_sports_price(json_url: str):
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    # ✅ REALISTIC BROWSER HEADERS TO BYPASS 403 BLOCKS
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/json,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9,sg;q=0.8",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Connection": "keep-alive",
+        "Cache-Control": "max-age=0",
+        "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+        "Sec-Ch-Ua-Mobile": "?0",
+        "Sec-Ch-Ua-Platform": '"Windows"',
+        "Upgrade-Insecure-Requests": "1"
+    }
+    
     try:
-        response = requests.get(json_url, headers=headers, timeout=15)
+        logging.info("🌐 Fetching product data...")
+        response = requests.get(json_url, headers=headers, timeout=20)
+        
+        # If JSON endpoint is blocked (403), try scraping the HTML page as fallback
+        if response.status_code == 403:
+            logging.warning("⚠️ JSON API blocked (403). Attempting HTML fallback...")
+            html_response = requests.get(PRODUCT_PAGE_URL.split('?')[0], headers=headers, timeout=20)
+            html_response.raise_for_status()
+            
+            # Simple regex to find price in HTML (Shopify usually embeds it in a script tag)
+            price_match = re.search(r'"price":\s*"([\d.]+)"', html_response.text)
+            if price_match:
+                price = float(price_match.group(1))
+                logging.info(f"🎯 Found price via HTML fallback: ${price}")
+                return price
+            else:
+                logging.error("❌ Could not find price in HTML either.")
+                return None
+                
         response.raise_for_status()
         data = response.json()
         
@@ -42,9 +73,8 @@ def get_jd_sports_price(json_url: str):
         target_variant = next((v for v in variants if v["id"] == TARGET_VARIANT_ID), None)
         
         if target_variant:
-            # ✅ EXPLICITLY CAST TO FLOAT HERE
             price = float(target_variant["price"])
-            logging.info(f"🎯 Matched variant ID: {TARGET_VARIANT_ID} | Price: {price}")
+            logging.info(f"🎯 Matched variant ID: {TARGET_VARIANT_ID} | Price: ${price}")
             return price
         else:
             logging.warning(f"⚠️ Variant {TARGET_VARIANT_ID} not found. Falling back to first variant.")
@@ -63,11 +93,9 @@ def main():
         current_price = get_jd_sports_price(PRODUCT_JSON_URL)
         
         if current_price is not None:
-            # ✅ DEBUG LOGGING: See exact values and types being compared
             logging.info(f"💰 Current Price: ${current_price:.2f} (Type: {type(current_price).__name__})")
             logging.info(f"🎯 Target Price: ${TARGET_PRICE:.2f} (Type: {type(TARGET_PRICE).__name__})")
             
-            # ✅ SAFE COMPARISON
             if current_price <= TARGET_PRICE:
                 logging.info("✅ PRICE DROP DETECTED! Sending alert...")
                 message = (
