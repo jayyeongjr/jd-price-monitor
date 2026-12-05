@@ -59,22 +59,37 @@ def get_jd_sports_price(json_url: str):
         return None
 
 def main():
-    logging.info(f"🔍 Checking price for: {PRODUCT_NAME}")
-    current_price = get_jd_sports_price(PRODUCT_JSON_URL)
-    
-    # ADD THIS DEBUG LINE
-    logging.info(f"DEBUG: Raw price value is '{current_price}' (Type: {type(current_price)})")
-    logging.info(f"DEBUG: Target price is {TARGET_PRICE} (Type: {type(TARGET_PRICE)})")
-    
-    if current_price is not None:
-        logging.info(f"💰 Current Price: ${current_price:.2f} SGD")
+    try:
+        logging.info(f"🔍 Checking price for: {PRODUCT_NAME}")
+        current_price = get_jd_sports_price(PRODUCT_JSON_URL)
         
-        # Explicitly log the comparison result
-        is_below = current_price <= TARGET_PRICE
-        logging.info(f"DEBUG: Is {current_price} <= {TARGET_PRICE}? Answer: {is_below}")
+        logging.info(f"DEBUG: Raw price value is '{current_price}' (Type: {type(current_price)})")
+        logging.info(f"DEBUG: Target price is {TARGET_PRICE} (Type: {type(TARGET_PRICE)})")
         
-        if is_below:
-            # ... rest of alert code ...
+        if current_price is not None:
+            logging.info(f"💰 Current Price: ${current_price:.2f} SGD")
             
+            is_below = current_price <= TARGET_PRICE
+            logging.info(f"DEBUG: Is {current_price} <= {TARGET_PRICE}? Answer: {is_below}")
+            
+            if is_below:
+                message = (
+                    f"🚨 <b>Price Drop Alert!</b>\n\n"
+                    f"<b>Product:</b> {PRODUCT_NAME}\n"
+                    f"<b>Current Price:</b> ${current_price:.2f} SGD\n"
+                    f"<b>Target Price:</b> ${TARGET_PRICE:.2f} SGD\n"
+                    f"<b>Link:</b> <a href='{PRODUCT_PAGE_URL}'>View on JD Sports</a>"
+                )
+                send_telegram_message(message)
+            else:
+                logging.info(f"ℹ️ Price (${current_price:.2f}) is still above target (${TARGET_PRICE:.2f}). No alert sent.")
+        else:
+            logging.error("❌ Could not retrieve the price.")
+            
+    except Exception as e:
+        # THIS IS THE KEY FIX: Print the actual crash reason
+        logging.error(f"💥 CRASH DETECTED: {e}", exc_info=True)
+        raise  # Re-raise so GitHub Actions still marks it as failed
+
 if __name__ == "__main__":
     main()
