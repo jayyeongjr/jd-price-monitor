@@ -4,7 +4,6 @@ import logging
 import re
 import json
 import time
-from duckduckgo_search import DDGS
 
 # ================= CONFIGURATION =================
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -12,11 +11,10 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 PRODUCT_NAME = "Puma Speedcat Ballet Lace Tiramisu Pack Women's"
 PRODUCT_PAGE_URL = "https://www.jdsports.com.sg/products/speedcat-ballet-womens-122249790?variant=53638390546743"
-# Using the specific product ID in the search query ensures high precision
-SEARCH_QUERY = 'site:jdsports.com.sg "122249790" price' 
+# The hidden Shopify JSON endpoint
+PRODUCT_JSON_URL = "https://www.jdsports.com.sg/products/speedcat-ballet-womens-122249790.json"
 TARGET_PRICE = 130.00  
 
-# Free proxy to bypass cloud IP blocks
 PROXY_URL = "https://api.allorigins.win/get?url="
 # =================================================
 
@@ -32,111 +30,75 @@ def send_telegram_message(message: str):
     except Exception as e:
         logging.error(f"❌ Failed to send Telegram message: {e}")
 
-# ==========================================
-# METHOD 1: DUCKDUCKGO SEARCH (Primary)
-# ==========================================
-def get_price_via_ddg():
-    try:
-        logging.info("🔍 [Method 1] Searching via DuckDuckGo...")
-        with DDGS() as ddgs:
-            results = list(ddgs.text(SEARCH_QUERY, max_results=5))
-            
-        if not results:
-            logging.warning("⚠️ [Method 1] No search results found.")
-            return None
-            
-        # Combine text from all results to search for the price
-        combined_text = " ".join([f"{r.get('title', '')} {r.get('body', '')}" for r in results])
-        
-        # Regex to catch $129.00, S$129, or SGD 129.00
-        price_match = re.search(r'(?:S?\$|SGD\s?)\s?(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)', combined_text)
-        
-        if price_match:
-            price = float(price_match.group(1).replace(',', ''))
-            logging.info(f"✅ [Method 1] Found price via DuckDuckGo: ${price}")
-            return price
-        else:
-            logging.warning("⚠️ [Method 1] Could not extract price from search snippets.")
-            return None
-            
-    except Exception as e:
-        logging.error(f"❌ [Method 1] DuckDuckGo error: {e}")
-        return None
-
-# ==========================================
-# METHOD 2: ALLORIGINS PROXY (Fallback)
-# ==========================================
 def get_price_via_proxy():
     try:
-        logging.info("🌐 [Method 2] Fetching via AllOrigins proxy...")
-        encoded_url = requests.utils.quote(PRODUCT_PAGE_URL.split('?')[0])
-        response = requests.get(f"{PROXY_URL}{encoded_url}", timeout=30)
+        # --- ATTEMPT 1: Proxy the JSON API (Most Reliable) ---
+        logging.info("🌐 [Attempt 1] Fetching JSON API via AllOrigins proxy...")
+        encoded_json_url = requests.utils.quote(PRODUCT_JSON_URL)
+        response = requests.get(f"{PROXY_URL}{encoded_json_url}", timeout=30)
         response.raise_for_status()
         
-        html_content = response.json().get("contents", "")
-        if not html_content:
-            logging.error("❌ [Method 2] Proxy returned empty content.")
-            return None
-            
-        # --- RESILIENCE LAYER: Check 3 different structures ---
+        proxy_data = response.json()
+        content = proxy_data.get("contents", "")
         
-        # 1. Check JSON-LD (Standard for SEO, rarely changes)
-        ld_match = re.search(r'<script\s+type="application/ld\+json">(.*?)</script>', html_content, re.DOTALL)
-        if ld_match:
-            try:
-                ld_data = json.loads(ld_match.group(1))
-                # Handle both single offers and array of offers
-                offers = ld_data.get('offers', {})
-                if isinstance(offers, list):
-                    price = float(offers[0].get('price', 0))
-                else:
-                    price = float(offers.get('price', 0))
-                if price > 0:
-                    logging.info(f"✅ [Method 2] Found price via JSON-LD: ${price}")
+        # Try to parse as JSON
+        try:
+            product_data = json.loads(content)
+            if "product" in product_data:
+                variants = product_data["product"].get("variants", [])
+                if variants:
+                    price = float(variants[0]["price"])
+                    logging.info(f"✅ [Attempt 1] Success! Found price via JSON API: ${price}")
                     return price
-            except Exception:
-                pass # JSON-LD failed, move to next check
+        except json.JSONDecodeError:
+            logging.warning("⚠️ [Attempt 1] JSON parse failed. Content might be HTML (CAPTCHA?).")
 
-        # 2. Check Shopify Meta Tags (Very stable)
+        # --- ATTEMPT 2: Proxy the HTML Page (Fallback) ---
+        logging.info("🌐 [Attempt 2] Fetching HTML page via AllOrigins proxy...")
+        encoded_html_url = requests.utils.quote(PRODUCT_PAGE_URL.split('?')[0])
+        html_response = requests.get(f"{PROXY_URL}{encoded_html_url}", timeout=30)
+        html_response.raise_for_status()
+        
+        html_content = html_response.json().get("contents", "")
+        
+        # Check for CAPTCHA/Block page
+        if "challenge-platform" in html_content or "captcha" in html_content.lower():
+            logging.error("❌ [Attempt 2] Blocked by CAPTCHA/WAF. AllOrigins IP is blacklisted.")
+            # DEBUG: Print what we got to confirm
+            logging.info(f"DEBUG HTML HEAD: {html_content[:300]}")
+            return None
+
+        # Extract price using multiple patterns
+        # Pattern 1: Meta tag
         meta_match = re.search(r'<meta\s+property="product:price:amount"\s+content="([\d.]+)"', html_content)
         if meta_match:
             price = float(meta_match.group(1))
-            logging.info(f"✅ [Method 2] Found price via Meta Tag: ${price}")
+            logging.info(f"✅ [Attempt 2] Found price via Meta Tag: ${price}")
             return price
 
-        # 3. Broad Regex Fallback (If JD changes everything else)
+        # Pattern 2: Broad regex for "price": "129.00"
         broad_match = re.search(r'"price"\s*:\s*"?([\d.]+)"?', html_content)
         if broad_match:
             price = float(broad_match.group(1))
-            # Filter out obvious false positives like shipping costs (usually < 10)
-            if price > 10: 
-                logging.warning(f"⚠️ [Method 2] Found price via Broad Regex (unverified): ${price}")
+            if price > 10: # Filter out shipping costs
+                logging.info(f"✅ [Attempt 2] Found price via Broad Regex: ${price}")
                 return price
 
-        logging.error("❌ [Method 2] All extraction methods failed. JD may have changed site structure.")
+        # If all extraction fails, print debug info
+        logging.error("❌ [Attempt 2] All extraction methods failed.")
+        logging.info(f"DEBUG HTML HEAD: {html_content[:500]}")
         return None
 
     except Exception as e:
-        logging.error(f"❌ [Method 2] Proxy network error: {e}")
+        logging.error(f"❌ Proxy network error: {e}")
         return None
 
-# ==========================================
-# MAIN LOGIC
-# ==========================================
 def main():
     try:
         logging.info(f"🔍 Checking price for: {PRODUCT_NAME}")
         
-        # Try Primary Method
-        current_price = get_price_via_ddg()
+        current_price = get_price_via_proxy()
         
-        # If Primary fails, try Fallback
-        if current_price is None:
-            logging.warning("⚠️ Primary method failed. Switching to fallback...")
-            time.sleep(2) # Be polite to the proxy server
-            current_price = get_price_via_proxy()
-        
-        # Final Evaluation
         if current_price is not None:
             logging.info(f"💰 Final Price: ${current_price:.2f} | Target: ${TARGET_PRICE:.2f}")
             
