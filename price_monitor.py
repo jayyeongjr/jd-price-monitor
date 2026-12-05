@@ -13,7 +13,7 @@ PRODUCT_NAME = "Puma Speedcat Ballet Lace Tiramisu Pack Women's"
 PRODUCT_PAGE_URL = "https://www.jdsports.com.sg/products/speedcat-ballet-womens-122249790?variant=53638390546743"
 
 # Set your target price here (e.g., 100.00)
-TARGET_PRICE = 100.00  
+TARGET_PRICE = 130.00  
 # =================================================
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
